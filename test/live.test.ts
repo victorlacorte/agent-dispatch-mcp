@@ -19,6 +19,7 @@ import { liveEnv } from "./helpers.ts";
 const live = process.env.AGENT_DISPATCH_LIVE === "1";
 const model = process.env.AGENT_DISPATCH_LIVE_MODEL ?? "gpt-6-luna";
 const effort = process.env.AGENT_DISPATCH_LIVE_EFFORT ?? "low";
+const agyModel = process.env.AGENT_DISPATCH_LIVE_AGY_MODEL ?? "gemini-3.8-flash-low";
 
 /** Jobs to cancel if a test fails midway, so no paid worker outlives the test. */
 const running: { service: JobService; jobId: string }[] = [];
@@ -92,5 +93,51 @@ describe.runIf(live)("live codex", () => {
     expect(processesMatching(marker)).toBe("");
     const { done } = await service.wait([meta.jobId], 5, "all");
     expect(done[0]!.usage?.source).toBe("partial");
+  }, 200_000);
+});
+
+describe.runIf(live)("live agy", () => {
+  it("completes a trivial read-only job", async () => {
+    const { service, repo } = await setup();
+    const meta = await service.dispatch(
+      {
+        harness: "agy",
+        model: agyModel,
+        sandbox: "read-only",
+        cwd: repo,
+        timeoutSeconds: 300,
+        label: "agy-live-trivial",
+      },
+      "Reply with exactly PONG.",
+    );
+    running.push({ service, jobId: meta.jobId });
+    const { done } = await service.wait([meta.jobId], 300, "all");
+    expect(done[0]?.state).toBe("completed");
+    expect(done[0]?.final_message).toMatch(/PONG/i);
+    expect(done[0]?.usage?.source).toBe("reported");
+  }, 320_000);
+
+  it("cancels agy while it runs a long shell command", async () => {
+    const { service, repo } = await setup();
+    const marker = `sleep ${170 + Math.floor(Math.random() * 1000)}`;
+    const meta = await service.dispatch(
+      {
+        harness: "agy",
+        model: agyModel,
+        sandbox: "workspace-write",
+        cwd: repo,
+        timeoutSeconds: 300,
+        label: "agy-live-cancel",
+      },
+      `Run the shell command \`${marker} && echo done\` and report its output.`,
+    );
+    running.push({ service, jobId: meta.jobId });
+    const deadline = Date.now() + 120_000;
+    while (!processesMatching(marker) && Date.now() < deadline) await sleep(500);
+    expect(processesMatching(marker)).not.toBe("");
+    expect((await service.cancel(meta.jobId)).state).toBe("cancelled");
+    expect(processesMatching(marker)).toBe("");
+    const { done } = await service.wait([meta.jobId], 5, "all");
+    expect(done[0]?.usage?.source).toBe("partial");
   }, 200_000);
 });

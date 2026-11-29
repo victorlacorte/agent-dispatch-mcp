@@ -25,6 +25,12 @@ export interface Config {
     /** Codex home, used to locate session rollout files. */
     home: string;
   };
+  agy: {
+    /** Executable used for the Antigravity CLI adapter. */
+    bin: string;
+    /** Antigravity CLI home, used to locate transcript files. */
+    home: string;
+  };
   /**
    * Names under which this server may be registered in a worker's harness config. Matching
    * servers are disabled for workers (in addition to servers whose command points at this package).
@@ -83,6 +89,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     codex: {
       bin: env.AGENT_DISPATCH_CODEX_BIN || "codex",
       home: absolutePathEnv(env, "CODEX_HOME") ?? join(homedir(), ".codex"),
+    },
+    agy: {
+      bin: env.AGENT_DISPATCH_AGY_BIN || "agy",
+      home:
+        absolutePathEnv(env, "AGENT_DISPATCH_AGY_HOME") ??
+        join(homedir(), ".gemini", "antigravity-cli"),
     },
     serverNames: (env.AGENT_DISPATCH_SERVER_NAMES ?? "agent-dispatch")
       .split(",")

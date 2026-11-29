@@ -1,4 +1,4 @@
-export const HARNESSES = ["codex"] as const;
+export const HARNESSES = ["codex", "agy"] as const;
 export type Harness = (typeof HARNESSES)[number];
 
 export const SANDBOXES = ["read-only", "workspace-write"] as const;

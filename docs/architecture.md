@@ -90,9 +90,12 @@ A worker must not be able to dispatch more workers.
 2. **Disable this server in the worker's harness.** Before each run, the server asks Codex for its effective MCP servers (`codex mcp list --json`, run in the worker's cwd so project config counts). It disables any server whose name is in `AGENT_DISPATCH_SERVER_NAMES`, or whose command or arguments point into this package. The override uses an inline table, `-c mcp_servers={"name"={enabled=false}}`, because Codex splits `-c` keys on every dot, even inside quotes.
 3. **Fail closed.** If the server list is unavailable, the job fails instead of running unguarded.
 
+For agy, the environment marker is paired with a per-run `mcp(*)` deny in the settings file. agy has no per-run MCP disable or JSON listing. See [agy harness facts](harnesses/agy.md).
+
 ## Safety defaults
 
 - **Sandbox:** only `read-only` or `workspace-write` are accepted. There are no bypass flags. Almost every reference project defaults to them; this one does not.
+- **agy fails closed:** the prompt is held back until the job log reports that agy enabled its terminal sandbox. See [agy harness facts](harnesses/agy.md).
 - **Input validation:**
   - `cwd` must be an existing absolute directory.
   - `model` and `effort` must be identifiers with no leading `-`, so they cannot be read as command-line flags.
