@@ -26,7 +26,7 @@ export function isJobState(value: unknown): value is JobState {
 export interface DispatchRequest {
   harness: Harness;
   model: string;
-  effort: string;
+  effort?: string;
   sandbox: Sandbox;
   /** Absolute, existing directory the worker runs in. */
   cwd: string;

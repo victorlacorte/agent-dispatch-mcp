@@ -1,10 +1,10 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { createWriteStream, type WriteStream } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { access, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { adapterFor } from "./adapters/index.ts";
-import type { Enrichment, Launch, ParsedRun } from "./adapters/types.ts";
+import type { Enrichment, Launch, ParsedRun, WorkerAdapter } from "./adapters/types.ts";
 import type { Config } from "./config.ts";
 import {
   descendants,
@@ -15,7 +15,7 @@ import {
   sleep,
   stillRunning,
 } from "./process.ts";
-import { FILES, claimJob, readMeta, writeMeta } from "./store.ts";
+import { FILES, claimJob, readMeta, writeMeta, writePrivateFile } from "./store.ts";
 import type { JobMeta, ProcessIdentity, TerminalState, Usage } from "./types.ts";
 
 type CancelReason = Extract<TerminalState, "cancelled" | "timed_out">;
@@ -137,7 +137,11 @@ function finalUsage(parsed: ParsedRun, enrichment: Enrichment, finishedNormally:
  * meta.json. Signal handlers are installed before anything else, so a cancel arriving at any
  * point is honored instead of killing the supervisor with the default action.
  */
-export async function runJob(dir: string, config: Config): Promise<void> {
+export async function runJob(
+  dir: string,
+  config: Config,
+  adapterOverride?: WorkerAdapter,
+): Promise<void> {
   let cancelReason: CancelReason | undefined;
   let workerExited = false;
   let onCancel: (() => void) | undefined;
@@ -163,7 +167,7 @@ export async function runJob(dir: string, config: Config): Promise<void> {
     throw new Error(`job ${initial.jobId} is ${initial.state}, expected queued`);
   }
   const writer = new MetaWriter(dir, initial);
-  const adapter = adapterFor(initial.request.harness);
+  const adapter = adapterOverride ?? adapterFor(initial.request.harness);
   const request = initial.request;
 
   const finish = async (patch: Partial<JobMeta> & { state: TerminalState }) => {
@@ -194,7 +198,12 @@ export async function runJob(dir: string, config: Config): Promise<void> {
   let launch: Launch;
   try {
     const prompt = await readFile(join(dir, FILES.prompt), "utf8");
-    launch = await adapter.launch(request, prompt, { finalMessage: finalMessagePath }, config);
+    launch = await adapter.launch(
+      request,
+      prompt,
+      { finalMessage: finalMessagePath, jobDir: dir },
+      config,
+    );
   } catch (error) {
     return finish({ state: "failed", failureReason: message(error) });
   }
@@ -233,6 +242,10 @@ export async function runJob(dir: string, config: Config): Promise<void> {
     startedAt: "",
   }));
   let stopping: Promise<StopResult> | undefined;
+  let resolveCancelled!: () => void;
+  const cancelled = new Promise<void>((resolve) => {
+    resolveCancelled = resolve;
+  });
   const stop = () => {
     stopping ??= (async () => {
       await writer.update({ cancelRequestedAt: new Date().toISOString() });
@@ -240,7 +253,10 @@ export async function runJob(dir: string, config: Config): Promise<void> {
     })();
     return stopping;
   };
-  onCancel = () => void stop();
+  onCancel = () => {
+    resolveCancelled();
+    void stop();
+  };
   const timer = setTimeout(() => requestCancel("timed_out"), request.timeoutSeconds * 1000);
 
   const parser = adapter.createParser();
@@ -249,6 +265,7 @@ export async function runJob(dir: string, config: Config): Promise<void> {
 
   let harnessVersion: Promise<string | undefined> = Promise.resolve(undefined);
   let internalError: string | undefined;
+  let readinessFailure: string | undefined;
   let exit: Exit = { code: null, signal: null };
   let stdioLeaked = false;
   try {
@@ -260,14 +277,48 @@ export async function runJob(dir: string, config: Config): Promise<void> {
     createInterface({ input: child.stdout, crlfDelay: Infinity }).on("line", (line) => {
       parser.push(line);
     });
-    child.stdin.end(launch.stdin);
     await writer.update({ worker });
     // Collected while the worker runs; awaited before the final write (it has its own timeout).
     harnessVersion = adapter.version(config);
     if (cancelReason) void stop();
 
-    exit = await exited;
-    workerExited = true;
+    if (launch.ready) {
+      const readiness = await Promise.race([
+        launch.ready().then(
+          (value) => ({ kind: "ready" as const, value }),
+          (error: unknown) => ({ kind: "error" as const, error }),
+        ),
+        exited.then((value) => ({ kind: "exit" as const, value })),
+        cancelled.then(() => ({ kind: "cancel" as const })),
+      ]);
+      if (readiness.kind === "exit") {
+        exit = readiness.value;
+        workerExited = true;
+      } else if (readiness.kind === "cancel") {
+        exit = await exited;
+        workerExited = true;
+      } else if (readiness.kind === "error") {
+        internalError = message(readiness.error);
+        readinessFailure = internalError;
+      } else if (typeof readiness.value === "string") {
+        internalError = readiness.value;
+        readinessFailure = readiness.value;
+      } else if (child.exitCode !== null || child.signalCode !== null) {
+        exit = await exited;
+        workerExited = true;
+      } else {
+        child.stdin.end(launch.stdin);
+      }
+    } else {
+      child.stdin.end(launch.stdin);
+    }
+
+    if (internalError) void stop();
+
+    if (!workerExited) {
+      exit = await exited;
+      workerExited = true;
+    }
     clearTimeout(timer);
     // A leftover process can hold the worker's stdout open; do not let it hang the job.
     stdioLeaked = await Promise.race([
@@ -295,6 +346,15 @@ export async function runJob(dir: string, config: Config): Promise<void> {
   const parsed = parser.result();
   const enrichment = await adapter.enrich(parsed, config);
   let finalMessage = "";
+  if (typeof parsed.finalMessage === "string" && parsed.finalMessage.length > 0) {
+    try {
+      await access(finalMessagePath);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+        await writePrivateFile(finalMessagePath, parsed.finalMessage);
+      }
+    }
+  }
   try {
     finalMessage = (await readFile(finalMessagePath, "utf8")).trim();
   } catch {
@@ -305,7 +365,7 @@ export async function runJob(dir: string, config: Config): Promise<void> {
   let reason: string | undefined;
   if (internalError) {
     state = "failed";
-    reason = `supervisor error: ${internalError}`;
+    reason = readinessFailure ?? `supervisor error: ${internalError}`;
   } else if (cancelReason) {
     state = cancelReason;
     reason =

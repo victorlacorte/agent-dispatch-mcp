@@ -150,6 +150,8 @@ export class JobService {
       throw new DispatchError("network requires sandbox workspace-write");
     }
     if (prompt.trim() === "") throw new DispatchError("prompt must not be empty");
+    const adapterError = adapterFor(request.harness).validate(request);
+    if (adapterError) throw new DispatchError(adapterError);
 
     const { jobId, dir } = await createJobDir(this.config.jobsDir, request.label);
     const meta: JobMeta = {

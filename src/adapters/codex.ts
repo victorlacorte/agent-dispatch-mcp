@@ -186,6 +186,11 @@ export async function readRollout(path: string): Promise<Enrichment> {
 
 export const codexAdapter: WorkerAdapter = {
   harness: "codex",
+  validate(request) {
+    return request.effort === undefined
+      ? "effort is required for codex (otherwise the user's config.toml decides)"
+      : undefined;
+  },
   // Phase 0: SIGINT makes codex terminate its tool subprocesses; SIGTERM orphans them.
   cancelSignal: "SIGINT",
 
@@ -217,8 +222,9 @@ export const codexAdapter: WorkerAdapter = {
         "--json",
         "-m",
         request.model,
-        "-c",
-        `model_reasoning_effort=${JSON.stringify(request.effort)}`,
+        ...(request.effort === undefined
+          ? []
+          : ["-c", `model_reasoning_effort=${JSON.stringify(request.effort)}`]),
         ...(override ? ["-c", override] : []),
         ...(request.writableDirs?.length
           ? ["-c", `sandbox_workspace_write.writable_roots=${JSON.stringify(request.writableDirs)}`]

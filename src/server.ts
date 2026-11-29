@@ -45,7 +45,11 @@ export function createServer(jobs: JobService, version: string): McpServer {
         inputSchema: {
           harness: z.enum(HARNESSES),
           model: z.string().regex(IDENTIFIER).describe("e.g. gpt-6-luna"),
-          effort: z.string().regex(IDENTIFIER).describe("e.g. low, medium, high, max"),
+          effort: z
+            .string()
+            .regex(IDENTIFIER)
+            .optional()
+            .describe("Omit only for models without effort levels"),
           sandbox: z
             .enum(SANDBOXES)
             .describe("workspace-write: writes only under cwd, writable_dirs and temp dirs"),
@@ -71,7 +75,7 @@ export function createServer(jobs: JobService, version: string): McpServer {
             {
               harness: args.harness,
               model: args.model,
-              effort: args.effort,
+              ...(args.effort === undefined ? {} : { effort: args.effort }),
               sandbox: args.sandbox,
               cwd: args.cwd,
               ...(args.writable_dirs ? { writableDirs: args.writable_dirs } : {}),

@@ -231,7 +231,7 @@ describe("launch", () => {
     const launch = await codexAdapter.launch(
       request(sandbox.cwd),
       "prompt",
-      { finalMessage: "/out.md" },
+      { finalMessage: "/out.md", jobDir: "/job" },
       config,
     );
     expect(launch).toEqual({
@@ -265,7 +265,7 @@ describe("launch", () => {
     const launch = await codexAdapter.launch(
       { ...request(sandbox.cwd), sandbox: "workspace-write", writableDirs: dirs },
       "p",
-      { finalMessage: "/out.md" },
+      { finalMessage: "/out.md", jobDir: "/job" },
       config,
     );
     const index = launch.args.indexOf(
@@ -281,10 +281,22 @@ describe("launch", () => {
     const launch = await codexAdapter.launch(
       request(sandbox.cwd),
       "p",
-      { finalMessage: "/out.md" },
+      { finalMessage: "/out.md", jobDir: "/job" },
       config,
     );
     expect(launch.args.filter((arg) => arg.startsWith("mcp_servers"))).toEqual([]);
+  });
+
+  it("omits the effort override when effort is absent", async () => {
+    const sandbox = await makeSandbox("launch-no-effort");
+    const config = loadConfig(fakeEnv(sandbox));
+    const launch = await codexAdapter.launch(
+      (({ effort: _effort, ...rest }) => rest)(request(sandbox.cwd)),
+      "p",
+      { finalMessage: "/out.md", jobDir: "/job" },
+      config,
+    );
+    expect(launch.args).not.toContain('model_reasoning_effort="max"');
   });
 
   it("fails closed when the MCP server list is unavailable", async () => {
@@ -292,7 +304,12 @@ describe("launch", () => {
     await writeFile(join(sandbox.codexHome, "fake-mcp-list.json"), "fail");
     const config = loadConfig(fakeEnv(sandbox));
     await expect(
-      codexAdapter.launch(request(sandbox.cwd), "p", { finalMessage: "/out.md" }, config),
+      codexAdapter.launch(
+        request(sandbox.cwd),
+        "p",
+        { finalMessage: "/out.md", jobDir: "/job" },
+        config,
+      ),
     ).rejects.toThrow(/could not list Codex MCP servers/);
   });
 });

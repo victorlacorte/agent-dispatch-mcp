@@ -103,13 +103,16 @@ A worker must not be able to dispatch more workers.
 
 `src/adapters/types.ts` defines what each harness provides:
 
+- synchronous request validation (`validate`); harness rules live here because a per-harness schema union would grow the tool definition sent on every orchestrator turn;
 - how to launch it (command, arguments, environment, stdin);
+- an optional readiness check (`ready`) before the supervisor writes stdin;
 - a parser for its structured output that never throws;
+- an optional `finalMessage` fallback when the harness does not write the final-message file;
 - the cooperative cancel signal;
 - its version, with a timeout;
 - an `enrich` step that reads harness-side session records after the run.
 
-Each adapter also owns the recursion guard for its harness and must write the final message to the job's `final-message.md`.
+`launch` receives `jobDir` and `finalMessage` paths for per-job files. Each adapter also owns the recursion guard for its harness.
 
 ## Dispatch skill
 
