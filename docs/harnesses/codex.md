@@ -70,6 +70,19 @@ Model runs, verified 2026-11-22 with codex-cli 0.171.0, `gpt-6-luna`, `workspace
 - **`writable_dirs` works in a model run:** an explorer with a worktree as `cwd` and its attempt directory in `writable_dirs` ran all of the checks above and wrote its report and logs into the attempt directory. Through the MCP server (dispatch skill trial), an implementer with its worktree as `cwd` edited code, ran `pnpm test` and wrote its report to its attempt directory, and a check explorer did the same in the verification worktree without changing it; each job took about 45 seconds and 120k to 150k input tokens, about 90% cached.
 - **Dependencies:** a new worktree needs its own install before dispatch; `pnpm install --offline --frozen-lockfile` from the local store worked.
 
+## Shell environment
+
+Verified 2026-11-28 with codex-cli 0.172.0 and zsh (other shells not checked), from the rollout of a dispatched job: every command runs as `["<user's shell>", "-lc", "<command>"]`, a non-interactive login shell, in the environment the supervisor passes on (the server's own environment plus `CODEX_HOME` and the depth guard). zsh therefore reads `.zshenv` and `.zprofile` but not `.zshrc`, so tools put on PATH only by `.zshrc` (for example `mise activate zsh`) are missing: `pnpm` failed with `command not found`, exit 127.
+
+**Diagnosing an exit 127 in a worker:**
+
+1. Read the command shape in the job's rollout. A `-lc` shell confirms the above.
+2. Reproduce without a model run: `env -i HOME="$HOME" "$SHELL" -lc 'command -v <tool>'` fails, while the same with `-ic` finds the tool. That difference means the tool is only set up in the interactive startup file. If both fail, the tool is not installed.
+
+**Fix**, on the user's machine: put the tools on PATH in a login startup file, such as `eval "$(mise activate zsh --shims)"` in `.zprofile`, and keep `mise activate` in `.zshrc` for interactive shells. Verified 2026-11-28: `zsh -lc` then resolves the shims, and `zsh -lic` still resolves the real install dirs. Shims resolve tools through `mise` at call time, which is slower than the activated PATH but needs no prompt hook.
+
+Forwarding more of the server's environment would not help, because the server, started by the orchestrating harness, does not have the interactive shell's PATH either.
+
 ## Configuration overrides
 
 - **An array value replaces the whole key,** and a value that is not valid TOML is taken as a raw string, so a malformed list fails with a type error instead of being ignored (0.171.0).
