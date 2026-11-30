@@ -29,7 +29,7 @@ agy --input-format stream-json --output-format stream-json \
 
 ## Session records
 
-- agy's per-session full transcript under its brain directory records model and per-step input, output and cache-read tokens. Their sums matched result usage for completed and cancelled runs; thinking tokens are absent. The adapter reads this record for observed model and partial usage when a result event is missing, as Codex reads its rollout for the same purposes.
+- agy's per-session full transcript under its brain directory records model and per-step input, output and cache-read tokens. Their sums matched result usage for completed and cancelled runs; thinking tokens are absent. The adapter reads this record for the observed model, and for usage only when the run ended without a result event.
 - agy also writes a conversation database, a presence lock and history entry. The database contains SQLite protobuf blobs and could not be opened in place during verification. Retention is managed by `agy conversations clean`.
 
 ## Cancellation
@@ -39,16 +39,18 @@ agy --input-format stream-json --output-format stream-json \
 
 ## Sandbox and permissions
 
-- `--settings <file>` replaces the user's `permissions` block. The adapter sets explicit settings and enables the terminal sandbox with `--sandbox`. The log line `Print mode: enabling terminal sandbox for this session` appears about 2 seconds before agy reads the prompt from stdin, after `CLI settings initialized: permissions=...`, which shows the effective rules. The adapter holds the prompt until the sandbox line appears and fails the job without sending the prompt if it does not.
-- Workspace-write allows cwd writes, and `--add-dir <dir>` plus `write_file(<dir>/)` allows writes to that extra directory. Writes elsewhere are blocked; network is unavailable by default. `allow: [read_url(*)]` enables shell network access to any host.
+- `--settings <file>` replaces the user's `permissions` block. The adapter sets explicit settings and enables the terminal sandbox with `--sandbox`. The log line `Print mode: enabling terminal sandbox for this session` appears about 2 seconds before agy reads the prompt from stdin, after `CLI settings initialized: permissions=...`, which shows the effective rules. The adapter holds the prompt until the sandbox line appears and the logged rules include every deny rule of the job. Otherwise it fails the job without sending the prompt.
+- Workspace-write allows cwd writes without an allow rule (`--mode accept-edits`), and `--add-dir <dir>` plus `write_file(<dir>/)` allows writes to that extra directory. Writes elsewhere are blocked; network is unavailable by default. `allow: [read_url(*)]` enables shell network access to any host.
 - Read-only denies writes with both `write_file(<cwd>/)` and `write_file(*)`. The explicit `write_file(<cwd>/)` deny removes the sandbox write mount for cwd. `write_file(*)` alone does not: shell writes in cwd remain possible.
-- `.git` needs an explicit `write_file(<cwd>/.git/)` deny because the file tool could otherwise write there. Reads outside the workspace require `read_file(*)`; without it, file-tool and shell reads are denied.
+- `.git` needs an explicit `write_file(<cwd>/.git/)` deny because the file tool could otherwise write there. The adapter adds the same deny for each writable directory, and `write_file(<dir>/.git)` without the slash where `.git` is a file (a linked worktree). Verified 2026-11-30 (agy 1.5.20, live test): with these rules, file-tool writes to a writable directory's `.git/` and to a `.git` pointer file in a writable directory were blocked, and agy logged both forms verbatim. A linked worktree as cwd was not tested. Reads outside the workspace require `read_file(*)`; without it, file-tool and shell reads are denied.
 - A `git commit` fails because Seatbelt blocks reading the local Git configuration file; workers cannot commit.
-- **Reported:** sandbox availability varies by platform and account. The adapter's log check fails closed when terminal sandboxing did not start ([sandbox docs](https://antigravity.google/docs/sandbox)).
+- **Reported:** sandbox availability varies by platform and account. Without it, `--sandbox` has no effect and `proceed-in-sandbox` asks before running commands ([sandbox docs](https://antigravity.google/docs/sandbox)). Asking headlessly is a soft denial, which fails the job. Not verified: whether the sandbox log line still appears in that case, so the line alone does not prove that the sandbox is enforced.
+- The adapter rejects a cwd or writable directory containing any of `()*?[]{}`: how rules escape pattern characters is unknown.
 
 ## MCP and recursion guard
 
 - Workspace `.agents/mcp_config.json` loads without a trust prompt, and its server process starts even when MCP calls are denied. It inherits `AGENT_DISPATCH_DEPTH=1`.
+- **Residual risk:** agy starts those server processes itself, so a repository can presumably run commands outside the terminal sandbox at startup, in read-only jobs too (inferred). Only dispatch agy workers into repositories whose `.agents/` configuration is trusted.
 - `deny: [mcp(*)]` blocks MCP calls with a user-configured deny error. Workers receive no MCP tools.
 - Global and plugin MCP sources were not tested. `mcp(*)` is source-independent, and the depth marker covers the dispatched server.
 
@@ -71,5 +73,7 @@ The worker inherits the parent environment, including `CLAUDE_CODE_*`, and agy a
 
 - Whether hooks in a repository's `.agents/hooks.json` run for an untrusted cwd.
 - Global and plugin MCP sources.
+- How the policy treats non-shell tools such as browser control, `search_web`, `schedule` and `send_message`, in particular web access without `network`.
+- The `.git` deny with a linked worktree as cwd, shell writes to `.git` in writable directories, and behavior when the terminal sandbox is unavailable.
 - Whether agy can orchestrate this MCP server safely: its `timeoutSeconds` default may cut a 600 s `wait` short.
 - The CLI releases frequently, and documentation may lag the binary. Re-verify behavior after upgrades.

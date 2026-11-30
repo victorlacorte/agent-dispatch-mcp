@@ -77,17 +77,58 @@ describe("supervisor adapter hooks", () => {
     expect((await stat(join(dir, "final-message.md"))).mode & 0o777).toBe(0o600);
   });
 
+  it("holds stdin back until the readiness check resolves", async () => {
+    const { sandbox, config, dir } = await prepareJob();
+    const marker = join(sandbox.root, "stdin.txt");
+    let earlyStdin: string | undefined;
+    const testAdapter = adapter(() => ({
+      command: process.execPath,
+      args: ["-e", consumeStdin],
+      env: { MARKER: marker },
+      stdin: "test prompt",
+      ready: async () => {
+        await new Promise((resolve) => setTimeout(resolve, 500));
+        earlyStdin = await readFile(marker, "utf8").catch(() => undefined);
+        return undefined;
+      },
+    }));
+
+    await runJob(dir, config, testAdapter);
+
+    expect(earlyStdin).toBeUndefined();
+    expect(await readFile(marker, "utf8")).toBe("test prompt");
+  });
+
+  it("keeps a final message the harness wrote itself", async () => {
+    const { config, dir } = await prepareJob();
+    const testAdapter = adapter((paths) => ({
+      command: process.execPath,
+      args: ["-e", "require('node:fs').writeFileSync(process.env.FINAL, 'harness answer')"],
+      env: { FINAL: paths.finalMessage },
+      stdin: "",
+    }));
+    testAdapter.createParser = () => ({
+      push: () => undefined,
+      result: () => ({ completed: true, warnings: [], finalMessage: "adapter answer" }),
+    });
+
+    await runJob(dir, config, testAdapter);
+
+    expect(await readFile(join(dir, "final-message.md"), "utf8")).toBe("harness answer");
+  });
+
   it("fails with the readiness message and stops the worker", async () => {
     const { sandbox, config, dir } = await prepareJob();
     const stopMarker = join(sandbox.root, "stop.txt");
     const startedMarker = join(sandbox.root, "started.txt");
+    const stdinMarker = join(sandbox.root, "stdin.txt");
     const testAdapter = adapter(() => ({
       command: process.execPath,
       args: [
         "-e",
-        "process.on('SIGINT', () => { require('node:fs').writeFileSync(process.env.STOP_MARKER, 'stop'); process.exit(0); }); require('node:fs').writeFileSync(process.env.STARTED_MARKER, 'started'); setInterval(() => {}, 1000)",
+        "process.on('SIGINT', () => { require('node:fs').writeFileSync(process.env.STOP_MARKER, 'stop'); process.exit(0); }); process.stdin.on('data', x => require('node:fs').writeFileSync(process.env.STDIN_MARKER, x)); require('node:fs').writeFileSync(process.env.STARTED_MARKER, 'started'); setInterval(() => {}, 1000)",
       ],
-      env: { STOP_MARKER: stopMarker, STARTED_MARKER: startedMarker },
+      env: { STOP_MARKER: stopMarker, STARTED_MARKER: startedMarker, STDIN_MARKER: stdinMarker },
       stdin: "test prompt",
       ready: async () => {
         const deadline = Date.now() + 5000;
@@ -110,6 +151,7 @@ describe("supervisor adapter hooks", () => {
     expect(meta.state).toBe("failed");
     expect(meta.failureReason).toBe("sandbox readiness line missing");
     expect(await readFile(stopMarker, "utf8")).toBe("stop");
+    await expect(readFile(stdinMarker, "utf8")).rejects.toThrow("ENOENT");
   });
 
   it("skips stdin when the worker exits while readiness is pending", async () => {

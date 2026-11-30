@@ -48,7 +48,8 @@ export interface Enrichment {
 /**
  * One implementation per worker harness. Responsibilities beyond launching:
  * - Recursion guard: the launched worker must not be able to reach this dispatch server.
- * - The final message must be written to `paths.finalMessage` (by the harness or the adapter).
+ * - The final message must be written to `paths.finalMessage` by the harness, or returned as
+ *   `ParsedRun.finalMessage`.
  */
 export interface WorkerAdapter {
   harness: DispatchRequest["harness"];
@@ -67,5 +68,5 @@ export interface WorkerAdapter {
   ): Promise<Launch>;
   createParser(): EventParser;
   /** Reads harness-side records (e.g. session logs) after the run. Never throws. */
-  enrich(parsed: ParsedRun, config: Config): Promise<Enrichment>;
+  enrich(parsed: ParsedRun, config: Config, request: DispatchRequest): Promise<Enrichment>;
 }

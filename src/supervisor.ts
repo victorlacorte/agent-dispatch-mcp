@@ -344,7 +344,7 @@ export async function runJob(
   await endStream(stderr);
 
   const parsed = parser.result();
-  const enrichment = await adapter.enrich(parsed, config);
+  const enrichment = await adapter.enrich(parsed, config, request);
   let finalMessage = "";
   if (typeof parsed.finalMessage === "string" && parsed.finalMessage.length > 0) {
     try {

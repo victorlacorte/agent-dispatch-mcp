@@ -30,6 +30,8 @@ export interface Config {
     bin: string;
     /** Antigravity CLI home, used to locate transcript files. */
     home: string;
+    /** How long to wait for agy to report its policy and sandbox before failing the job. */
+    readyTimeoutMs: number;
   };
   /**
    * Names under which this server may be registered in a worker's harness config. Matching
@@ -95,6 +97,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       home:
         absolutePathEnv(env, "AGENT_DISPATCH_AGY_HOME") ??
         join(homedir(), ".gemini", "antigravity-cli"),
+      readyTimeoutMs: intEnv(env, "AGENT_DISPATCH_AGY_READY_TIMEOUT_MS", 3000, {
+        min: 10,
+        max: 60_000,
+      }),
     },
     serverNames: (env.AGENT_DISPATCH_SERVER_NAMES ?? "agent-dispatch")
       .split(",")

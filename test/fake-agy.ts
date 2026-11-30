@@ -18,12 +18,11 @@ const conversationId = "00000000-0000-4000-8000-000000000001";
 const scenario = process.env.FAKE_AGY_SCENARIO ?? "success";
 const logFile = value("--log-file");
 if (logFile) {
-  writeFileSync(logFile, "CLI settings initialized\n");
-  if (scenario !== "no-sandbox")
-    writeFileSync(
-      logFile,
-      "CLI settings initialized\nPrint mode: enabling terminal sandbox for this session\n",
-    );
+  const { permissions, toolPermission } = JSON.parse(readFileSync(value("--settings")!, "utf8"));
+  const rules = `&{Allow:[${permissions.allow.join(" ")}] Deny:[${permissions.deny.join(" ")}] Ask:[]}`;
+  const settings = `CLI settings initialized: permissions=${rules}, toolPermission=${toolPermission}\n`;
+  const sandbox = "Print mode: enabling terminal sandbox for this session\n";
+  writeFileSync(logFile, scenario === "no-sandbox" ? settings : settings + sandbox);
 }
 const recordPath = process.env.FAKE_AGY_RECORD;
 const chunks: Buffer[] = [];

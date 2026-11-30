@@ -10,7 +10,7 @@ Design, verified harness behavior, research and open questions are in [docs/](do
 
 | Tool | Purpose |
 | --- | --- |
-| `dispatch` | Start a worker (`harness`, `model`, `effort`, `sandbox`, `cwd`, optional `writable_dirs` and `network`, `prompt`, `label`, `timeout_s`). Returns a `job_id` immediately. |
+| `dispatch` | Start a worker (`harness`, `model`, `effort` (required for Codex; omit it for models without effort levels), `sandbox`, `cwd`, optional `writable_dirs` and `network`, `prompt`, `label`, `timeout_s`). Returns a `job_id` immediately. |
 | `wait` | Block until `any` or `all` of the given jobs finish, or `timeout_s` passes (capped at 600s). Returns results of finished jobs and the state of pending ones. |
 | `cancel` | Stop a job and its whole process tree; returns once termination is confirmed. |
 | `list` | Recent jobs, newest first, to recover `job_id`s in a new session. |
@@ -59,10 +59,11 @@ Environment variables, all optional:
 | `AGENT_DISPATCH_CANCEL_GRACE_SECONDS` | `10` |
 | `AGENT_DISPATCH_CODEX_BIN` | `codex` |
 | `AGENT_DISPATCH_AGY_BIN` | `agy` |
-| `AGENT_DISPATCH_AGY_HOME` | agy's default config directory |
+| `AGENT_DISPATCH_AGY_HOME` | `~/.gemini/antigravity-cli` |
+| `AGENT_DISPATCH_AGY_READY_TIMEOUT_MS` | `3000` (how long agy may take to report its policy and sandbox before the job fails) |
 | `AGENT_DISPATCH_SERVER_NAMES` | `agent-dispatch` (server names disabled for workers, in addition to any server launched from this package) |
 
-Each job lives in `<state dir>/jobs/<YYYYMMDDTHHMMSSZ>-<label>-<hex>/` (UTC; the directory is owner-only) with `meta.json`, `prompt.md`, `final-message.md`, `stderr.log` and `supervisor.log`. The full worker transcript is the harness's own session log, whose path `meta.json` records as `sessionLog`.
+Each job lives in `<state dir>/jobs/<YYYYMMDDTHHMMSSZ>-<label>-<hex>/` (UTC; the directory is owner-only) with `meta.json`, `prompt.md`, `final-message.md`, `stderr.log` and `supervisor.log` (agy jobs also have `agy-settings.json` and `agy.log`). The full worker transcript is the harness's own session log, whose path `meta.json` records as `sessionLog`.
 
 ## Development
 

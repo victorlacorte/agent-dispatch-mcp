@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { loadConfig } from "../src/config.ts";
-import { agyAdapter, createAgyAdapter, createAgyParser } from "../src/adapters/agy.ts";
+import { agyAdapter, createAgyParser } from "../src/adapters/agy.ts";
 import type { DispatchRequest } from "../src/types.ts";
 
 async function setup() {
@@ -23,6 +23,19 @@ async function setup() {
     label: "test",
   };
   return { root, cwd, extra, jobDir, config, request };
+}
+
+async function launchWithLog(log: string, sandbox: DispatchRequest["sandbox"] = "workspace-write") {
+  const h = await setup();
+  const cwd = await realpath(h.cwd);
+  const launch = await agyAdapter.launch(
+    { ...h.request, sandbox },
+    "p",
+    { jobDir: h.jobDir, finalMessage: "" },
+    { ...h.config, agy: { ...h.config.agy, readyTimeoutMs: 20 } },
+  );
+  await writeFile(join(h.jobDir, "agy.log"), log.replaceAll("<cwd>", cwd));
+  return launch.ready?.();
 }
 
 describe("agy adapter", () => {
@@ -68,11 +81,6 @@ describe("agy adapter", () => {
       },
     });
     expect((await stat(join(h.jobDir, "agy-settings.json"))).mode & 0o777).toBe(0o600);
-    await writeFile(
-      join(h.jobDir, "agy.log"),
-      "Print mode: enabling terminal sandbox for this session\n",
-    );
-    await expect(launch.ready?.()).resolves.toBeUndefined();
     expect(agyAdapter.cancelSignal).toBe("SIGINT");
     expect(agyAdapter.validate(h.request)).toBeUndefined();
   });
@@ -92,8 +100,90 @@ describe("agy adapter", () => {
     expect(launch.args.slice(-2)).toEqual(["--add-dir", extra]);
     const settings = JSON.parse(await readFile(join(h.jobDir, "agy-settings.json"), "utf8"));
     expect(settings.permissions).toEqual({
-      allow: ["read_file(*)", `write_file(${cwd}/)`, `write_file(${extra}/)`, "read_url(*)"],
-      deny: ["mcp(*)", `write_file(${join(cwd, ".git")}/)`],
+      allow: ["read_file(*)", `write_file(${extra}/)`, "read_url(*)"],
+      deny: ["mcp(*)", `write_file(${cwd}/.git/)`, `write_file(${extra}/.git/)`],
+    });
+  });
+
+  it("grants no network or extra writes by default, and protects a worktree's .git file", async () => {
+    const h = await setup();
+    const cwd = await realpath(h.cwd);
+    await writeFile(join(cwd, ".git"), "gitdir: /elsewhere\n");
+    const launch = await agyAdapter.launch(
+      h.request,
+      "p",
+      { jobDir: h.jobDir, finalMessage: "" },
+      h.config,
+    );
+    expect(launch.args).not.toContain("--add-dir");
+    const settings = JSON.parse(await readFile(join(h.jobDir, "agy-settings.json"), "utf8"));
+    expect(settings.permissions).toEqual({
+      allow: ["read_file(*)"],
+      deny: ["mcp(*)", `write_file(${cwd}/.git)`],
+    });
+  });
+
+  it("refuses paths that could change the meaning of a permission rule", async () => {
+    const h = await setup();
+    const odd = join(h.root, "a*");
+    await mkdir(odd);
+    await expect(
+      agyAdapter.launch(
+        { ...h.request, writableDirs: [odd] },
+        "p",
+        { jobDir: h.jobDir, finalMessage: "" },
+        h.config,
+      ),
+    ).rejects.toThrow(/cannot safely express/);
+    expect(agyAdapter.validate({ ...h.request, writableDirs: [odd] })).toMatch(
+      /cannot safely express/,
+    );
+    expect(agyAdapter.validate({ ...h.request, cwd: odd })).toMatch(/cannot safely express/);
+  });
+
+  describe("readiness", () => {
+    const sandboxLine = "Print mode: enabling terminal sandbox for this session\n";
+    it("passes once the deny rules and the sandbox line are logged", async () => {
+      const settings =
+        "CLI settings initialized: permissions=&{Allow:[read_file(*)] Deny:[mcp(*) write_file(<cwd>/.git/)] Ask:[]}, toolPermission=proceed-in-sandbox\n";
+      expect(await launchWithLog(settings + sandboxLine)).toBeUndefined();
+    });
+
+    it("fails without the sandbox line", async () => {
+      expect(await launchWithLog("CLI settings initialized: permissions=<nil>\n")).toMatch(
+        /^sandbox not enabled: .* within 20ms$/,
+      );
+    });
+
+    it("fails when a deny rule is not in effect, even if it is listed as allowed", async () => {
+      const settings =
+        "CLI settings initialized: permissions=&{Allow:[mcp(*)] Deny:[write_file(<cwd>/.git/)] Ask:[]}, toolPermission=x\n";
+      expect(await launchWithLog(settings + sandboxLine)).toMatch(
+        /^policy not applied: .*mcp\(\*\)$/,
+      );
+    });
+
+    it.each([
+      ["workspace-write", "mcp(*)", "write_file(<cwd>/.git/)"],
+      ["read-only", "mcp(*) write_file(<cwd>/)", "write_file(*)"],
+      ["read-only", "mcp(*) write_file(*)", "write_file(<cwd>/)"],
+    ] as const)("fails in %s when only %s is denied", async (sandbox, logged, missing) => {
+      const settings = `CLI settings initialized: permissions=&{Allow:[] Deny:[${logged}] Ask:[]}, toolPermission=x\n`;
+      const failure = await launchWithLog(settings + sandboxLine, sandbox);
+      expect(failure).toMatch(/^policy not applied/);
+      expect(failure?.replaceAll(/write_file\(\/.*?\/repo\//g, "write_file(<cwd>/")).toMatch(
+        new RegExp(`deny rules ${RegExp.escape(missing)}$`),
+      );
+    });
+
+    it("passes in read-only when its deny rules are logged", async () => {
+      const settings =
+        "CLI settings initialized: permissions=&{Allow:[read_file(*)] Deny:[mcp(*) write_file(<cwd>/) write_file(*)] Ask:[]}, toolPermission=x\n";
+      expect(await launchWithLog(settings + sandboxLine, "read-only")).toBeUndefined();
+    });
+
+    it("fails when the effective rules are not logged", async () => {
+      expect(await launchWithLog(sandboxLine)).toMatch(/^sandbox not enabled/);
     });
   });
 
@@ -153,7 +243,23 @@ describe("agy adapter", () => {
     expect(error.result()).toMatchObject({ completed: false, error: "invalid model" });
   });
 
-  it("enriches from transcript steps and times out when sandbox readiness is absent", async () => {
+  it("parses an interrupted run as incomplete, with the usage so far", async () => {
+    const parser = createAgyParser();
+    const fixture = await readFile(
+      join(import.meta.dirname, "fixtures", "agy", "interrupted.jsonl"),
+      "utf8",
+    );
+    for (const line of fixture.split("\n")) parser.push(line);
+    const parsed = parser.result();
+    expect(parsed).toMatchObject({
+      completed: false,
+      error: "interrupted",
+      usage: { inputTokens: 141283, cachedInputTokens: 107004, reasoningOutputTokens: 1714 },
+    });
+    expect(parsed.finalMessage).toBeUndefined();
+  });
+
+  it("enriches from transcript steps, deferring to a result event's usage", async () => {
     const h = await setup();
     const sessionId = "00000000-0000-4000-8000-000000000001";
     const transcript = join(
@@ -170,21 +276,23 @@ describe("agy adapter", () => {
       "utf8",
     );
     await writeFile(transcript, fixture);
-    expect(await agyAdapter.enrich({ completed: true, warnings: [], sessionId }, h.config)).toEqual(
-      {
-        sessionLog: transcript,
-        sessionUsage: { inputTokens: 10463, cachedInputTokens: 15, outputTokens: 6 },
-        observed: { model: "gemini-3.8-flash-low" },
-      },
-    );
-    const launch = await createAgyAdapter(20, 3).launch(
-      h.request,
-      "p",
-      { jobDir: h.jobDir, finalMessage: "" },
-      h.config,
-    );
-    expect(await launch.ready?.()).toMatch(
-      /sandbox not enabled: agy did not report enabling its terminal sandbox within 1s/,
-    );
+    const { effort: _effort, ...noEffort } = h.request;
+    // No result event: the transcript sum replaces provisional step usage.
+    const killed = {
+      completed: false,
+      warnings: [],
+      sessionId,
+      usage: { source: "reported" as const, inputTokens: 1 },
+    };
+    expect(await agyAdapter.enrich(killed, h.config, noEffort)).toEqual({
+      sessionLog: transcript,
+      sessionUsage: { inputTokens: 10463, cachedInputTokens: 15, outputTokens: 6 },
+      observed: { model: "gemini-3.8-flash-low" },
+    });
+    // With a result event, its usage stands; the resolved id matches model plus effort.
+    expect(await agyAdapter.enrich({ ...killed, completed: true }, h.config, h.request)).toEqual({
+      sessionLog: transcript,
+      observed: { model: "gemini-3.8-flash", effort: "low" },
+    });
   });
 });

@@ -145,6 +145,7 @@ describe("enrich", () => {
     const enrichment = await codexAdapter.enrich(
       { sessionId, completed: true, warnings: [] },
       config,
+      request("/repo"),
     );
     expect(enrichment.observed?.model).toBe("gpt-6-luna");
     expect(enrichment.sessionLog).toBe(
@@ -164,7 +165,11 @@ describe("enrich", () => {
     async (id) => {
       const config = await homeWithRollout();
       expect(
-        await codexAdapter.enrich({ sessionId: id, completed: true, warnings: [] }, config),
+        await codexAdapter.enrich(
+          { sessionId: id, completed: true, warnings: [] },
+          config,
+          request("/repo"),
+        ),
       ).toEqual({});
     },
   );

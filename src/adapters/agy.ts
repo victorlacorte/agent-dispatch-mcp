@@ -1,17 +1,20 @@
 import { execFile } from "node:child_process";
 import { createReadStream } from "node:fs";
-import { chmod, readFile, realpath, writeFile } from "node:fs/promises";
+import { readFile, realpath, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { promisify } from "node:util";
 import { DEPTH_ENV } from "../config.ts";
-import type { DispatchRequest, Usage } from "../types.ts";
+import { sleep } from "../process.ts";
+import { writePrivateFile } from "../store.ts";
+import type { Usage } from "../types.ts";
 import type { Enrichment, EventParser, ParsedRun, WorkerAdapter } from "./types.ts";
 
 const execFileAsync = promisify(execFile);
 const SANDBOX_LINE = "Print mode: enabling terminal sandbox for this session";
-const permissionRules = (rulePaths: string[], action: string) =>
-  rulePaths.map((path) => `${action}(${path.endsWith("/") ? path : `${path}/`})`);
+const SETTINGS_LINE = "CLI settings initialized:";
+const READY_POLL_MS = 100;
+const NO_AUTO_UPDATE = { AGY_CLI_DISABLE_AUTO_UPDATE: "true" };
 
 function asObject(value: unknown): Record<string, unknown> | undefined {
   return typeof value === "object" && value !== null && !Array.isArray(value)
@@ -92,8 +95,11 @@ export function createAgyParser(): EventParser {
         if (typeof result.response === "string") finalMessage = result.response;
       } else if (result.status === "SUCCESS") {
         error = `blocked by permission policy: ${denied.length ? denied.join(", ") : "unknown action"}`;
-      } else if (typeof result.error === "string") {
-        error = result.error;
+      } else {
+        error =
+          typeof result.error === "string" && result.error
+            ? result.error
+            : `agy ended with status ${String(result.status)}`;
       }
       const terminalUsage = asObject(result.usage);
       if (terminalUsage) usage = mappedUsage(terminalUsage);
@@ -109,138 +115,152 @@ export function createAgyParser(): EventParser {
   };
 }
 
-async function waitForSandbox(
+/**
+ * Waits until agy's log shows that this job's deny rules are in effect and that the terminal
+ * sandbox was requested. agy logs the effective rules before the sandbox line.
+ */
+async function waitForPolicy(
   logPath: string,
+  denyRules: string[],
   timeoutMs: number,
-  pollMs: number,
 ): Promise<string | undefined> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() <= deadline) {
     const log = await readFile(logPath, "utf8").catch(() => "");
-    if (log.includes(SANDBOX_LINE)) return undefined;
-    await new Promise((resolve) =>
-      setTimeout(resolve, Math.min(pollMs, Math.max(1, deadline - Date.now()))),
-    );
+    const settings = log.split("\n").findLast((line) => line.includes(SETTINGS_LINE));
+    if (settings !== undefined && log.includes(SANDBOX_LINE)) {
+      const effective = settings.split("Deny:[")[1]?.split("] Ask:")[0] ?? "";
+      const missing = denyRules.filter((rule) => !effective.includes(rule));
+      return missing.length
+        ? `policy not applied: agy did not report the deny rules ${missing.join(", ")}`
+        : undefined;
+    }
+    await sleep(Math.min(READY_POLL_MS, Math.max(1, deadline - Date.now())));
   }
-  return `sandbox not enabled: agy did not report enabling its terminal sandbox within ${Math.ceil(timeoutMs / 1000)}s`;
+  return `sandbox not enabled: agy did not report its policy and terminal sandbox within ${timeoutMs}ms`;
 }
 
-/** Adapter factory exposes readiness timing for deterministic tests. */
-export function createAgyAdapter(readyTimeoutMs = 3_000, readyPollMs = 100): WorkerAdapter {
-  return {
-    harness: "agy",
-    validate(_request: DispatchRequest) {
+const directory = (path: string) => (path.endsWith("/") ? path : `${path}/`);
+
+/** Rule syntax has no known escaping, so a path with pattern characters could change a rule. */
+function unsafeRulePath(paths: string[]): string | undefined {
+  const unsafe = paths.find((path) => /[()*?[\]{}]/.test(path));
+  return unsafe && `agy permission rules cannot safely express this path: ${unsafe}`;
+}
+
+/** Protects `.git` as a directory (or not yet created) and as a linked worktree's pointer file. */
+async function gitDenyRule(root: string): Promise<string> {
+  const path = join(root, ".git");
+  const info = await stat(path).catch(() => undefined);
+  return info?.isFile() ? `write_file(${path})` : `write_file(${directory(path)})`;
+}
+
+export const agyAdapter: WorkerAdapter = {
+  harness: "agy",
+  validate(request) {
+    return unsafeRulePath([request.cwd, ...(request.writableDirs ?? [])]);
+  },
+  cancelSignal: "SIGINT",
+  async version(config) {
+    try {
+      const { stdout } = await execFileAsync(config.agy.bin, ["--version"], {
+        timeout: 10_000,
+        env: { ...process.env, ...NO_AUTO_UPDATE },
+      });
+      return stdout.trim() || undefined;
+    } catch {
       return undefined;
-    },
-    cancelSignal: "SIGINT",
-    async version(config) {
-      try {
-        const { stdout } = await execFileAsync(config.agy.bin, ["--version"], { timeout: 10_000 });
-        return stdout.trim() || undefined;
-      } catch {
-        return undefined;
-      }
-    },
-    async launch(request, prompt, paths, config) {
-      const cwd = await realpath(request.cwd);
-      const writableDirs = await Promise.all(
-        (request.writableDirs ?? []).map((dir) => realpath(dir)),
-      );
-      const allow = ["read_file(*)"];
-      if (request.sandbox === "workspace-write") {
-        allow.push(...permissionRules([cwd, ...writableDirs], "write_file"));
-        if (request.network) allow.push("read_url(*)");
-      }
-      const deny = ["mcp(*)"];
-      if (request.sandbox === "workspace-write") {
-        deny.push(`write_file(${join(cwd, ".git")}/)`);
-      } else {
-        deny.push(`write_file(${cwd}/)`, "write_file(*)");
-      }
-      const settingsPath = join(paths.jobDir, "agy-settings.json");
-      await writeFile(
+    }
+  },
+  async launch(request, prompt, paths, config) {
+    const cwd = await realpath(request.cwd);
+    const writableDirs = await Promise.all(
+      (request.writableDirs ?? []).map((dir) => realpath(dir)),
+    );
+    // Checked again after resolving symlinks, since the rules use the resolved paths.
+    const unsafe = unsafeRulePath([cwd, ...writableDirs]);
+    if (unsafe) throw new Error(unsafe);
+    const allow = ["read_file(*)"];
+    const deny = ["mcp(*)"];
+    if (request.sandbox === "workspace-write") {
+      // cwd needs no allow rule: accept-edits mode already permits writes there.
+      allow.push(...writableDirs.map((dir) => `write_file(${directory(dir)})`));
+      if (request.network) allow.push("read_url(*)");
+      deny.push(...(await Promise.all([cwd, ...writableDirs].map(gitDenyRule))));
+    } else {
+      deny.push(`write_file(${directory(cwd)})`, "write_file(*)");
+    }
+    const settingsPath = join(paths.jobDir, "agy-settings.json");
+    await writePrivateFile(
+      settingsPath,
+      `${JSON.stringify({
+        agentMode: "accept-edits",
+        toolPermission: "proceed-in-sandbox",
+        enableTerminalSandbox: true,
+        allowNonWorkspaceAccess: false,
+        permissions: { allow, deny },
+      })}\n`,
+    );
+    const logPath = join(paths.jobDir, "agy.log");
+    return {
+      command: config.agy.bin,
+      args: [
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--model",
+        request.model,
+        ...(request.effort === undefined ? [] : ["--effort", request.effort]),
+        "--sandbox",
+        "--mode",
+        "accept-edits",
+        "--disable-slash-commands",
+        "--settings",
         settingsPath,
-        `${JSON.stringify({
-          agentMode: "accept-edits",
-          toolPermission: "proceed-in-sandbox",
-          enableTerminalSandbox: true,
-          allowNonWorkspaceAccess: false,
-          permissions: { allow, deny },
-        })}\n`,
-        { mode: 0o600 },
-      );
-      await chmod(settingsPath, 0o600);
-      const logPath = join(paths.jobDir, "agy.log");
-      return {
-        command: config.agy.bin,
-        args: [
-          "--input-format",
-          "stream-json",
-          "--output-format",
-          "stream-json",
-          "--model",
-          request.model,
-          ...(request.effort === undefined ? [] : ["--effort", request.effort]),
-          "--sandbox",
-          "--mode",
-          "accept-edits",
-          "--disable-slash-commands",
-          "--settings",
-          settingsPath,
-          "--log-file",
-          logPath,
-          ...writableDirs.flatMap((dir) => ["--add-dir", dir]),
-        ],
-        env: { [DEPTH_ENV]: "1", AGY_CLI_DISABLE_AUTO_UPDATE: "true" },
-        stdin: `${JSON.stringify({ event: "user", message: { content: [{ type: "text", text: prompt }] } })}\n`,
-        ready: () => waitForSandbox(logPath, readyTimeoutMs, readyPollMs),
-      };
-    },
-    createParser: createAgyParser,
-    async enrich(parsed, config) {
-      if (!parsed.sessionId || !/^[0-9a-f-]{36}$/i.test(parsed.sessionId)) return {};
-      const path = join(
-        config.agy.home,
-        "brain",
-        parsed.sessionId,
-        ".system_generated",
-        "logs",
-        "transcript_full.jsonl",
-      );
-      try {
-        const enrichment: Enrichment = { sessionLog: path };
-        let totals: Omit<Usage, "source"> | undefined;
-        const lines = createInterface({ input: createReadStream(path), crlfDelay: Infinity });
-        for await (const line of lines) {
-          const step = parseObject(line);
-          if (!step) continue;
-          const raw = {
-            ...(typeof step.input_tokens === "number" ? { input_tokens: step.input_tokens } : {}),
-            ...(typeof step.output_tokens === "number"
-              ? { output_tokens: step.output_tokens }
-              : {}),
-            ...(typeof step.cache_read_tokens === "number"
-              ? { cache_read_tokens: step.cache_read_tokens }
-              : {}),
-          };
-          if (Object.keys(raw).length) totals = addUsage(totals, mappedUsage(raw));
-          if (typeof step.model === "string") enrichment.observed = { model: step.model };
+        "--log-file",
+        logPath,
+        ...writableDirs.flatMap((dir) => ["--add-dir", dir]),
+      ],
+      env: { [DEPTH_ENV]: "1", ...NO_AUTO_UPDATE },
+      stdin: `${JSON.stringify({ event: "user", message: { content: [{ type: "text", text: prompt }] } })}\n`,
+      ready: () => waitForPolicy(logPath, deny, config.agy.readyTimeoutMs),
+    };
+  },
+  createParser: createAgyParser,
+  async enrich(parsed, config, request) {
+    if (!parsed.sessionId || !/^[0-9a-f-]{36}$/i.test(parsed.sessionId)) return {};
+    const path = join(
+      config.agy.home,
+      "brain",
+      parsed.sessionId,
+      ".system_generated",
+      "logs",
+      "transcript_full.jsonl",
+    );
+    try {
+      const enrichment: Enrichment = { sessionLog: path };
+      let totals: Omit<Usage, "source"> | undefined;
+      const lines = createInterface({ input: createReadStream(path), crlfDelay: Infinity });
+      for await (const line of lines) {
+        const step = parseObject(line);
+        if (!step) continue;
+        const usage = mappedUsage(step);
+        if (Object.keys(usage).length) totals = addUsage(totals, usage);
+        if (typeof step.model === "string") {
+          // agy reports the resolved id, which carries the requested effort as a suffix.
+          enrichment.observed =
+            request.effort !== undefined && step.model === `${request.model}-${request.effort}`
+              ? { model: request.model, effort: request.effort }
+              : { model: step.model };
         }
-        if (totals) {
-          delete totals.reasoningOutputTokens;
-          enrichment.sessionUsage = totals;
-        }
-        return enrichment;
-      } catch {
-        return {};
       }
-    },
-  };
-}
-
-const configuredReadyTimeout = Number(process.env.AGENT_DISPATCH_AGY_READY_TIMEOUT_MS);
-export const agyAdapter = createAgyAdapter(
-  Number.isInteger(configuredReadyTimeout) && configuredReadyTimeout > 0
-    ? configuredReadyTimeout
-    : undefined,
-);
+      // A result event's usage is authoritative and, unlike the transcript, has thinking tokens.
+      const hasResult = parsed.completed || parsed.error !== undefined;
+      if (totals && !(hasResult && parsed.usage)) enrichment.sessionUsage = totals;
+      return enrichment;
+    } catch {
+      return {};
+    }
+  },
+};

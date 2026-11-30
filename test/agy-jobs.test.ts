@@ -27,7 +27,7 @@ async function setup(scenario = "success") {
     AGENT_DISPATCH_AGY_BIN: FAKE_AGY,
     AGENT_DISPATCH_AGY_HOME: home,
     AGENT_DISPATCH_CANCEL_GRACE_SECONDS: "2",
-    AGENT_DISPATCH_AGY_READY_TIMEOUT_MS: "500",
+    AGENT_DISPATCH_AGY_READY_TIMEOUT_MS: scenario === "no-sandbox" ? "500" : "10000",
     FAKE_AGY_SCENARIO: scenario,
     FAKE_AGY_RECORD: record,
   };
@@ -60,8 +60,9 @@ async function readFakeRecord(path: string) {
       const value = JSON.parse(await readFile(path, "utf8")) as { grandchildPid?: number };
       if (value.grandchildPid) return value;
     } catch {
-      await sleep(50);
+      // Not written yet, or read mid-write.
     }
+    await sleep(50);
   }
   throw new Error("fake agy did not record invocation");
 }
@@ -74,7 +75,7 @@ describe("agy jobs", () => {
     expect(done[0]).toMatchObject({
       state: "completed",
       final_message: "PONG",
-      usage: { source: "reported", input: 10463, cached: 15, output: 6 },
+      usage: { source: "reported", input: 10348, output: 2 },
     });
     expect(
       await readFile(join(h.service.config.jobsDir, meta.jobId, "final-message.md"), "utf8"),
@@ -99,19 +100,22 @@ describe("agy jobs", () => {
     const { done } = await h.service.wait([meta.jobId], 30, "all");
     expect(done[0]?.state).toBe("failed");
     expect(done[0]?.failure_reason).toMatch(
-      /sandbox not enabled: agy did not report enabling its terminal sandbox/,
+      /sandbox not enabled: agy did not report its policy and terminal sandbox/,
     );
     const settled = await h.service.readJob(meta.jobId, false);
     expect(settled.worker).toBeDefined();
     expect(pidExists(settled.worker!.pid)).toBe(false);
+    // The fake records its invocation only after reading stdin to the end.
+    const record = await readFile(h.record, "utf8").catch(() => undefined);
+    expect(record === undefined || JSON.parse(record).stdin === "").toBe(true);
   });
 
   it("cancels a hanging agy run and removes its process tree", async () => {
     const h = await setup("hang");
     const meta = await h.service.dispatch(request(h.cwd), "hang");
     const details = await readFakeRecord(h.record);
+    cleanups.push(() => signal(details.grandchildPid!, "SIGKILL"));
     const running = await waitState(h.service, meta.jobId, "running");
-    if (details.grandchildPid) cleanups.push(() => signal(details.grandchildPid!, "SIGKILL"));
     cleanups.push(() => signal(running.worker!.pid, "SIGKILL"));
     expect(details.grandchildPid).toBeDefined();
     expect((await h.service.cancel(meta.jobId)).state).toBe("cancelled");
