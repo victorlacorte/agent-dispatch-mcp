@@ -1,4 +1,4 @@
-export const HARNESSES = ["codex"] as const;
+export const HARNESSES = ["codex", "agy"] as const;
 export type Harness = (typeof HARNESSES)[number];
 
 export const SANDBOXES = ["read-only", "workspace-write"] as const;
@@ -26,7 +26,7 @@ export function isJobState(value: unknown): value is JobState {
 export interface DispatchRequest {
   harness: Harness;
   model: string;
-  effort: string;
+  effort?: string;
   sandbox: Sandbox;
   /** Absolute, existing directory the worker runs in. */
   cwd: string;

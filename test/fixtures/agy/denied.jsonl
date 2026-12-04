@@ -1,0 +1,2 @@
+{"event":"init","conversation_id":"00000000-0000-4000-8000-000000000001","init":{"model":"gemini-3.8-flash-medium","cwd":"/workspace","tools":["read_file","write_file","run_command"]}}
+{"event":"result","result":{"conversation_id":"00000000-0000-4000-8000-000000000001","status":"SUCCESS","response":"","usage":{"input_tokens":13856,"output_tokens":940,"thinking_tokens":812,"cache_read_tokens":8888,"total_tokens":14796},"denied_actions":[{"action":"write_file","display_name":"Edit"}]}}

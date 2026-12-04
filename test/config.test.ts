@@ -13,6 +13,11 @@ describe("loadConfig", () => {
       cancelGraceSeconds: 10,
       supervisorStartupSeconds: 30,
       codex: { bin: "codex", home: join(homedir(), ".codex") },
+      agy: {
+        bin: "agy",
+        home: join(homedir(), ".gemini", "antigravity-cli"),
+        readyTimeoutMs: 3000,
+      },
       serverNames: ["agent-dispatch"],
     });
   });
@@ -27,6 +32,9 @@ describe("loadConfig", () => {
       AGENT_DISPATCH_SUPERVISOR_STARTUP_SECONDS: "45",
       AGENT_DISPATCH_CODEX_BIN: "/bin/codex",
       CODEX_HOME: "/codex",
+      AGENT_DISPATCH_AGY_BIN: "/bin/agy",
+      AGENT_DISPATCH_AGY_HOME: "/agy-home",
+      AGENT_DISPATCH_AGY_READY_TIMEOUT_MS: "500",
       AGENT_DISPATCH_SERVER_NAMES: " a , ,b.c ",
     });
     expect(config).toMatchObject({
@@ -37,6 +45,7 @@ describe("loadConfig", () => {
       cancelGraceSeconds: 3,
       supervisorStartupSeconds: 45,
       codex: { bin: "/bin/codex", home: "/codex" },
+      agy: { bin: "/bin/agy", home: "/agy-home", readyTimeoutMs: 500 },
       serverNames: ["a", "b.c"],
     });
   });
@@ -71,5 +80,9 @@ describe("loadConfig", () => {
 
   it.each(["AGENT_DISPATCH_STATE_DIR", "CODEX_HOME"])("rejects a relative %s", (name) => {
     expect(() => loadConfig({ [name]: "relative/dir" })).toThrow(/absolute path/);
+  });
+
+  it("rejects a relative agy home", () => {
+    expect(() => loadConfig({ AGENT_DISPATCH_AGY_HOME: "relative/dir" })).toThrow(/absolute path/);
   });
 });

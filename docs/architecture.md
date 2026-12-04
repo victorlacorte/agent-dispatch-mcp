@@ -66,7 +66,7 @@ States: `queued`, `running`, then one terminal state: `completed`, `failed`, `ti
 - **Reconcile settles orphaned jobs.** A reader that finds a non-terminal job whose supervisor is gone first stops the orphaned worker tree, identified by pid plus start time, then marks the job `interrupted`. If liveness cannot be determined (e.g. `ps` failed), the job is left alone.
 - **Retention:** finished jobs older than 14 days are pruned when the server starts. `0` disables pruning.
 - **Permissions:** job directories are `0700` and the files the server writes are `0600`, because prompts and outputs can contain repository content or secrets.
-  - `final-message.md` is the exception: the harness creates it (Codex through `-o`) with the default umask, usually `0644`. That is accepted because the `0700` directory already keeps other users out, and the same text is in the harness's own session log, which Codex stores as `0644` in world-readable directories (verified, codex-cli 0.171.0). Tightening our copy would not reduce exposure.
+  - `final-message.md` is the exception when the harness creates it (Codex, through `-o`), because it then has the default umask, usually `0644`. For agy the supervisor writes it as `0600`. agy's own `agy.log` is also `0644`, and it contains the account email. The Codex case is accepted because the `0700` directory already keeps other users out, and the same text is in the harness's own session log, which Codex stores as `0644` in world-readable directories (verified, codex-cli 0.171.0). Tightening our copy would not reduce exposure.
 
 ## Supervisor rules
 
@@ -90,9 +90,12 @@ A worker must not be able to dispatch more workers.
 2. **Disable this server in the worker's harness.** Before each run, the server asks Codex for its effective MCP servers (`codex mcp list --json`, run in the worker's cwd so project config counts). It disables any server whose name is in `AGENT_DISPATCH_SERVER_NAMES`, or whose command or arguments point into this package. The override uses an inline table, `-c mcp_servers={"name"={enabled=false}}`, because Codex splits `-c` keys on every dot, even inside quotes.
 3. **Fail closed.** If the server list is unavailable, the job fails instead of running unguarded.
 
+For agy, the environment marker is paired with a per-run `mcp(*)` deny in the settings file. agy has no per-run MCP disable or JSON listing. See [agy harness facts](harnesses/agy.md).
+
 ## Safety defaults
 
 - **Sandbox:** only `read-only` or `workspace-write` are accepted. There are no bypass flags. Almost every reference project defaults to them; this one does not.
+- **agy fails closed:** the prompt is held back until the job log shows this job's deny rules in effect and agy enabling its terminal sandbox. The sandbox line records that agy accepted the request; it is not proof that the operating system enforces it. See [agy harness facts](harnesses/agy.md#sandbox-and-permissions).
 - **Input validation:**
   - `cwd` must be an existing absolute directory.
   - `model` and `effort` must be identifiers with no leading `-`, so they cannot be read as command-line flags.
@@ -103,13 +106,16 @@ A worker must not be able to dispatch more workers.
 
 `src/adapters/types.ts` defines what each harness provides:
 
+- synchronous request validation (`validate`); harness rules live here because a per-harness schema union would grow the tool definition sent on every orchestrator turn;
 - how to launch it (command, arguments, environment, stdin);
+- an optional readiness check (`ready`) before the supervisor writes stdin;
 - a parser for its structured output that never throws;
+- an optional `finalMessage` fallback when the harness does not write the final-message file;
 - the cooperative cancel signal;
 - its version, with a timeout;
 - an `enrich` step that reads harness-side session records after the run.
 
-Each adapter also owns the recursion guard for its harness and must write the final message to the job's `final-message.md`.
+`launch` receives `jobDir` and `finalMessage` paths for per-job files. Each adapter also owns the recursion guard for its harness.
 
 ## Dispatch skill
 

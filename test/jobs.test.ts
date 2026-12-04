@@ -216,6 +216,15 @@ describe("dispatch and wait", () => {
 });
 
 describe("validation", () => {
+  it("rejects missing effort for Codex before creating a job directory", async () => {
+    const h = await setup();
+    const { effort: _effort, ...missingEffort } = request(h.cwd);
+    await expect(h.service.dispatch(missingEffort, "p")).rejects.toThrow(
+      "effort is required for codex (otherwise the user's config.toml decides)",
+    );
+    expect(await readdir(h.service.config.jobsDir).catch(() => [])).toEqual([]);
+  });
+
   it("refuses to dispatch from inside a worker", async () => {
     const h = await setup({ AGENT_DISPATCH_DEPTH: "1" });
     expect(h.service.insideWorker).toBe(true);
